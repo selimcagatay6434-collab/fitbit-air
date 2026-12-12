@@ -12,10 +12,10 @@ index d3cf7bf..70e37b6 100644
          targetSdk = flutter.targetSdkVersion
          versionCode = flutter.versionCode
 diff --git a/example/android/app/src/main/AndroidManifest.xml b/example/android/app/src/main/AndroidManifest.xml
-index 65ad699..f1f5afd 100644
+index 65ad699..0429f4b 100644
 --- a/example/android/app/src/main/AndroidManifest.xml
 +++ b/example/android/app/src/main/AndroidManifest.xml
-@@ -10,7 +10,7 @@
+@@ -10,16 +10,22 @@
          android:allowBackup="false"
          android:fullBackupContent="@xml/backup_rules"
          android:dataExtractionRules="@xml/data_extraction_rules"
@@ -24,8 +24,15 @@ index 65ad699..f1f5afd 100644
          android:name="${applicationName}"
          android:icon="@mipmap/ic_launcher">
          <service android:name=".HeadlessHapticService"
-@@ -19,7 +19,7 @@
              android:exported="false" android:foregroundServiceType="connectedDevice" />
+         <service android:name=".CalendarRelayService"
+             android:exported="false" android:foregroundServiceType="connectedDevice" />
++        <!-- Selo fork: Home Assistant sends settings here (token-checked, settings only). -->
++        <receiver android:name=".SeloConfigReceiver" android:exported="true">
++            <intent-filter>
++                <action android:name="dev.airpulse.airrelay.selo.CONFIG" />
++            </intent-filter>
++        </receiver>
          <service android:name=".CalendarNotificationListener"
              android:exported="true"
 -            android:label="Air Relay"
@@ -35,16 +42,23 @@ index 65ad699..f1f5afd 100644
                  <action android:name="android.service.notification.NotificationListenerService" />
 diff --git a/example/android/app/src/main/assets/selo_preset.json b/example/android/app/src/main/assets/selo_preset.json
 new file mode 100644
-index 0000000..eb93d7b
+index 0000000..c14b200
 --- /dev/null
 +++ b/example/android/app/src/main/assets/selo_preset.json
-@@ -0,0 +1,4 @@
+@@ -0,0 +1,11 @@
 +{
-+  "presetVersion": 0,
-+  "urgentAlerts": true
++  "presetVersion": 1,
++  "urgentAlerts": true,
++  "followDnd": true,
++  "rules": {
++    "apps": {
++      "io.homeassistant.companion.android": { "enabled": true, "preset": "double", "repeatSeconds": 30 }
++    },
++    "calls": { "enabled": true, "ring": true }
++  }
 +}
 diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
-index ef5e909..9d42176 100644
+index ef5e909..27bdc67 100644
 --- a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
 +++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
 @@ -56,8 +56,16 @@ class CalendarNotificationListener : NotificationListenerService() {
@@ -109,11 +123,43 @@ index ef5e909..9d42176 100644
          CalendarRelayService.active?.onAlertRemoved(sbn.key, call = sbn.notification.category == Notification.CATEGORY_CALL)
      }
  
+@@ -162,6 +197,15 @@ class CalendarNotificationListener : NotificationListenerService() {
+             ?.filter { it.packageName in selectedPackages }
+             ?.associate { it.key to latestMessageTimestamp(it.notification) } ?: emptyMap()
+ 
++        /** Selo fork: whether Do Not Disturb lets a ringing call's notification through. No notification: no. */
++        fun dndAllowsIncomingCall(): Boolean = runCatching {
++            val listener = instance ?: return false
++            val ranking = listener.currentRanking ?: return false
++            listener.activeNotifications.orEmpty()
++                .filter { callType(it.notification) == RelayCallPolicy.INCOMING }
++                .any { sbn -> NotificationListenerService.Ranking().takeIf { ranking.getRanking(sbn.key, it) }?.matchesInterruptionFilter() == true }
++        }.getOrDefault(false)
++
+         fun existingRingingKeys(): List<String> = instance?.activeNotifications.orEmpty()
+             .filter { callType(it.notification) == RelayCallPolicy.INCOMING }
+             .map { it.key }
 diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt
-index c2c0a62..aa98930 100644
+index c2c0a62..7efdbc3 100644
 --- a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt
 +++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt
-@@ -137,6 +137,56 @@ class CalendarRelayService : Service() {
+@@ -67,12 +67,15 @@ class CalendarRelayService : Service() {
+     )
+     /** Phone (SIM) calls from Android's call state, once the Phone permission is allowed. */
+     private val phoneCalls = RelayPhoneCalls(this) { state ->
++        phoneState = state
+         if (state != PhoneCallState.RINGING) repeatCallers.ended(RelayPhoneCalls.KEY)
+         calls.callState(state)
+     }
+     private var wakeLock: PowerManager.WakeLock? = null
+     private var pending = 0
+     private var ready = false
++    /** Selo fork: whether the relay is listening, for the status sent to Home Assistant. */
++    internal val seloReady: Boolean get() = ready && !stopping
+     private var stopping = false
+     private var sequence = 0
+     private val inFlight = mutableMapOf<String, Pair<String?, Long>>()
+@@ -137,6 +140,56 @@ class CalendarRelayService : Service() {
          val filter = IntentFilter().apply { addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED) }
          if (Build.VERSION.SDK_INT >= 33) registerReceiver(clockReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
          else @Suppress("DEPRECATION") registerReceiver(clockReceiver, filter)
@@ -170,7 +216,7 @@ index c2c0a62..aa98930 100644
      }
  
      fun settingsChanged() {
-@@ -216,6 +266,7 @@ class CalendarRelayService : Service() {
+@@ -216,6 +269,7 @@ class CalendarRelayService : Service() {
          if (engine != null || waitingForListener) return START_STICKY
          // Null after Android restarted the sticky service in a new process.
          resumeReason = intent?.getStringExtra(RESUME_REASON) ?: if (intent == null) "process" else null
@@ -178,7 +224,36 @@ index c2c0a62..aa98930 100644
          selectedPackages = RelayRuleStore.read(this).selectedPackages
          RelayRuleStore.read(this).let { toneEnabled = it.tone.enabled; keywordRules = it.keywords }
          if (toneEnabled) RelayToneLexicons.preload(this)
-@@ -517,6 +568,70 @@ class CalendarRelayService : Service() {
+@@ -424,7 +478,28 @@ class CalendarRelayService : Service() {
+         return dialer
+     }
+ 
++    /** Selo fork: the latest call state, so a ring held back for Do Not Disturb only starts while it still rings. */
++    private var phoneState = PhoneCallState.IDLE
++
+     private fun onPhoneCallRinging(caller: RelayCaller?) {
++        // Selo fork: during Do Not Disturb, ring only if the phone app's call notification gets through
++        // (favourites, repeat callers). Give the phone app a moment to post it.
++        if (SeloUrgentAlerts.followDnd(this) && dndActive()) {
++            handler.postDelayed({
++                if (phoneState != PhoneCallState.RINGING || stopping) return@postDelayed
++                if (CalendarNotificationListener.dndAllowsIncomingCall()) ringPhoneCallNow(caller)
++                else { RelayCallSignals.outcome(RelayPhoneCalls.KEY, "selo_dnd"); android.util.Log.i("AirRelay", "phone call held back: Do Not Disturb") }
++            }, 1_500)
++            return
++        }
++        ringPhoneCallNow(caller)
++    }
++
++    private fun dndActive(): Boolean = runCatching {
++        getSystemService(NotificationManager::class.java).currentInterruptionFilter > NotificationManager.INTERRUPTION_FILTER_ALL
++    }.getOrDefault(false)
++
++    private fun ringPhoneCallNow(caller: RelayCaller?) {
+         val dialer = callStateSignal()
+         android.util.Log.i("AirRelay", "phone call ringing (call state)")
+         onIncomingCall(dialer, RelayPhoneCalls.KEY, System.currentTimeMillis(), phoneCall = true, caller = caller)
+@@ -517,6 +592,70 @@ class CalendarRelayService : Service() {
          calls.removed(key)
      }
  
@@ -249,7 +324,7 @@ index c2c0a62..aa98930 100644
      internal fun testPulse(preset: String? = null, completion: ((RelayWorkerResult) -> Unit)? = null) {
          check(ready && !stopping) { "Wait until the relay is listening." }
          val config = RelayRuleStore.read(this)
-@@ -768,6 +883,8 @@ class CalendarRelayService : Service() {
+@@ -768,6 +907,8 @@ class CalendarRelayService : Service() {
      }
  
      override fun onDestroy() {
@@ -258,7 +333,7 @@ index c2c0a62..aa98930 100644
          reminders.clear()
          ready = false
          stopping = true
-@@ -816,6 +933,8 @@ class CalendarRelayService : Service() {
+@@ -816,6 +957,8 @@ class CalendarRelayService : Service() {
      companion object {
          /** About one pulse a second, as measured in the held-session ring PR. */
          private const val RING_GAP_MS = 800
@@ -267,12 +342,89 @@ index c2c0a62..aa98930 100644
          /** Phones ring for about 30–60 s; the ring also stops as soon as the call does. */
          private const val RING_MAX_MS = 45_000
          /** Find my Air rings for at most 30 s: the ring holds the Air, so Google Health waits. */
+diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloConfigReceiver.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloConfigReceiver.kt
+new file mode 100644
+index 0000000..ed9ce83
+--- /dev/null
++++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloConfigReceiver.kt
+@@ -0,0 +1,71 @@
++package dev.airpulse.fitbit_air_example
++
++import android.app.NotificationChannel
++import android.app.NotificationManager
++import android.content.BroadcastReceiver
++import android.content.Context
++import android.content.Intent
++import android.os.Build
++import android.util.Base64
++import org.json.JSONObject
++
++/**
++ * Selo fork: Home Assistant drives the relay settings. The HA companion app sends a broadcast
++ * (notify command_broadcast_intent) with:
++ *  - "token": a shared code. The first token ever received is kept (pairing); later broadcasts
++ *    must carry the same one, so another app on the phone cannot change the settings.
++ *  - "b64": optional, base64 of a Selo config JSON ([SeloUrgentAlerts.applyConfig]).
++ *  - "request": optional label echoed back in the status.
++ * After every accepted broadcast the app posts a silent status notification whose text is the
++ * status JSON; HA reads it through its "last notification" sensor. Settings only go in, status
++ * only comes out: no notification content ever leaves through here.
++ */
++class SeloConfigReceiver : BroadcastReceiver() {
++    override fun onReceive(context: Context, intent: Intent) {
++        if (intent.action != ACTION) return
++        val prefs = context.getSharedPreferences("selo", Context.MODE_PRIVATE)
++        val token = intent.getStringExtra("token")?.trim().orEmpty()
++        if (token.length < 16) { android.util.Log.w("AirRelay", "selo config refused: token too short"); return }
++        val saved = prefs.getString("ha_token", null)
++        if (saved == null) prefs.edit().putString("ha_token", token).apply()
++        else if (saved != token) { android.util.Log.w("AirRelay", "selo config refused: wrong token"); return }
++        val request = intent.getStringExtra("request")
++        val error = runCatching {
++            intent.getStringExtra("b64")?.takeIf { it.isNotBlank() }?.let { b64 ->
++                val json = JSONObject(String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8))
++                SeloUrgentAlerts.applyConfig(context, json)
++            }
++        }.exceptionOrNull()
++        val status = SeloUrgentAlerts.status(context, request)
++        if (error != null) status.put("error", error.javaClass.simpleName + ": " + (error.message ?: "")).also {
++            android.util.Log.w("AirRelay", "selo config failed", error)
++        }
++        postStatus(context, status)
++    }
++
++    companion object {
++        const val ACTION = "dev.airpulse.airrelay.selo.CONFIG"
++        private const val CHANNEL = "selo_status"
++        private const val ID = 0x5e10
++
++        fun postStatus(context: Context, status: JSONObject) {
++            runCatching {
++                val manager = context.getSystemService(NotificationManager::class.java)
++                if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(
++                    NotificationChannel(CHANNEL, "État pour Home Assistant", NotificationManager.IMPORTANCE_MIN))
++                val text = status.toString()
++                val builder = if (Build.VERSION.SDK_INT >= 26) android.app.Notification.Builder(context, CHANNEL)
++                    else @Suppress("DEPRECATION") android.app.Notification.Builder(context)
++                val notification = builder.setSmallIcon(context.applicationInfo.icon)
++                    .setContentTitle("Air Relay Selo · état")
++                    .setContentText(text)
++                    .setStyle(android.app.Notification.BigTextStyle().bigText(text))
++                    .setOnlyAlertOnce(true)
++                    .setAutoCancel(true)
++                    .setTimeoutAfter(10 * 60_000L)
++                    .build()
++                manager.notify(ID, notification)
++            }.onFailure { android.util.Log.w("AirRelay", "selo status not posted", it) }
++        }
++    }
++}
 diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt
 new file mode 100644
-index 0000000..5560549
+index 0000000..f3aaa3e
 --- /dev/null
 +++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,128 @@
 +package dev.airpulse.fitbit_air_example
 +
 +import android.app.Notification
@@ -352,25 +504,51 @@ index 0000000..5560549
 +            val version = json.optInt("presetVersion", 0)
 +            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 +            if (version <= prefs.getInt("preset_applied", 0)) return
-+            if (json.has("followDnd")) prefs.edit().putBoolean("follow_dnd", json.getBoolean("followDnd")).apply()
-+            if (json.has("urgentAlerts")) prefs.edit().putBoolean("urgent_enabled", json.getBoolean("urgentAlerts")).apply()
-+            json.optJSONObject("rules")?.let { rules ->
-+                // Only what the preset names changes (an app in apps, a field in calls, …).
-+                RelayRuleStore.update(context) { current ->
-+                    val merged = RelayRuleStore.encode(current)
-+                    rules.keys().forEach { key ->
-+                        val value = rules.get(key)
-+                        val existing = merged.optJSONObject(key)
-+                        // Objects merge one level deep: a preset can add one app without listing the others.
-+                        if (value is JSONObject && existing != null) value.keys().forEach { existing.put(it, value.get(it)) }
-+                        else merged.put(key, value)
-+                    }
-+                    RelayRuleStore.decode(merged)
-+                }
-+            }
++            applyConfig(context, json)
 +            prefs.edit().putInt("preset_applied", version).apply()
 +            android.util.Log.i("AirRelay", "selo preset $version applied")
 +        }.onFailure { android.util.Log.w("AirRelay", "selo preset not applied", it) }
++    }
++
++    /**
++     * Applies a Selo config: "followDnd", "urgentAlerts" and "rules" (any part of the relay
++     * settings, merged one level deep into the current ones). Used by the shipped preset and
++     * by Home Assistant ([SeloConfigReceiver]).
++     */
++    fun applyConfig(context: Context, json: JSONObject) {
++        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++        if (json.has("followDnd")) prefs.edit().putBoolean("follow_dnd", json.getBoolean("followDnd")).apply()
++        if (json.has("urgentAlerts")) prefs.edit().putBoolean("urgent_enabled", json.getBoolean("urgentAlerts")).apply()
++        json.optJSONObject("rules")?.let { rules ->
++            RelayRuleStore.update(context) { current ->
++                val merged = RelayRuleStore.encode(current)
++                rules.keys().forEach { key ->
++                    val value = rules.get(key)
++                    val existing = merged.optJSONObject(key)
++                    // Objects merge one level deep: a config can add one app without listing the others.
++                    if (value is JSONObject && existing != null) value.keys().forEach { existing.put(it, value.get(it)) }
++                    else merged.put(key, value)
++                }
++                RelayRuleStore.decode(merged)
++            }
++        }
++    }
++
++    /** What Home Assistant reads back: settings and health, never notification content. */
++    fun status(context: Context, request: String?): JSONObject {
++        val config = RelayRuleStore.read(context)
++        val relay = CalendarRelayService.active
++        val info = runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
++        return JSONObject()
++            .put("request", request ?: JSONObject.NULL)
++            .put("atMillis", System.currentTimeMillis())
++            .put("version", info?.versionName ?: JSONObject.NULL)
++            .put("relay", if (relay?.seloReady == true) "listening" else if (relay != null) "starting" else "off")
++            .put("listener", CalendarNotificationListener.connected)
++            .put("followDnd", followDnd(context))
++            .put("urgentAlerts", enabled(context))
++            .put("rules", RelayRuleStore.encode(config).apply { remove("chats"); optJSONObject("calls")?.remove("callers") })
++            .put("lastSignals", org.json.JSONArray(RelayCallSignals.snapshot().take(3).map { JSONObject(it.filterValues { v -> v != null }) }))
 +    }
 +
 +    private const val PREFS = "selo"

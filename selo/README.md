@@ -11,6 +11,13 @@ Air Relay officiel (MIT, © Thore Koritzius) + un petit patch pour Selim.
   `presetVersion`. Il peut fixer `urgentAlerts` et n'importe quelle partie des réglages
   (`rules` : `apps`, `calls`, `silence`, `keywords`…), fusionnée avec les réglages actuels.
 - **Ne pas déranger** : ce que le Ne pas déranger du téléphone coupe ne vibre pas ; ce qu'il laisse passer (contacts choisis, appels répétés, alarmes) vibre. Clé de préréglage `followDnd`.
+- **Pilotage par Home Assistant** : HA envoie un broadcast `dev.airpulse.airrelay.selo.CONFIG`
+  (notify `command_broadcast_intent`, paquet `dev.airpulse.airrelay.selo`) avec `token` (code partagé,
+  le premier reçu est retenu), `b64` (config JSON en base64, même format que le préréglage) et
+  `request`. L'appli répond par une notif silencieuse « Air Relay Selo · état » dont le texte est
+  l'état en JSON, lue par le capteur « dernière notification » de HA.
+- **Appels classiques et Ne pas déranger** : pendant le Ne pas déranger, un appel ne vibre que si
+  sa notif passe le filtre (favoris, appels répétés).
 - **Identifiant** `dev.airpulse.airrelay.selo`, nom « Air Relay Selo ».
 
 ## Fichiers
