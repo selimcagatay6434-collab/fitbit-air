@@ -88,6 +88,20 @@ jobs:
         run: |
           test -n "$SELO_KEY_PASS" || { echo "::error::Add the SELO_KEY_PASS secret (Settings > Secrets and variables > Actions)."; exit 1; }
           # The key is kept encrypted in the repo; only this passphrase opens it.
+          # First run: create it (valid 100 years) and commit its encrypted copy.
+          if [ ! -f fork/selo/selo.jks.enc ]; then
+            keytool -genkeypair -keystore "$RUNNER_TEMP/new.jks" -storetype PKCS12 -alias selo -keyalg RSA \
+              -keysize 4096 -validity 36500 -storepass "$SELO_KEY_PASS" -keypass "$SELO_KEY_PASS" -dname "CN=Air Relay Selo"
+            openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in "$RUNNER_TEMP/new.jks" -out fork/selo/selo.jks.enc -pass env:SELO_KEY_PASS
+            rm "$RUNNER_TEMP/new.jks"
+            cd fork
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add selo/selo.jks.enc
+            git commit -m "Selo: clé de signature chiffrée [skip ci]"
+            git push origin HEAD:main
+            cd ..
+          fi
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in fork/selo/selo.jks.enc -out "$RUNNER_TEMP/selo.jks" -pass env:SELO_KEY_PASS
           {
             echo "AIR_RELAY_KEYSTORE=$RUNNER_TEMP/selo.jks"
