@@ -44,10 +44,10 @@ index 0000000..eb93d7b
 +  "urgentAlerts": true
 +}
 diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
-index ef5e909..56a840b 100644
+index ef5e909..0cdd894 100644
 --- a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
 +++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
-@@ -67,6 +67,17 @@ class CalendarNotificationListener : NotificationListenerService() {
+@@ -67,6 +67,30 @@ class CalendarNotificationListener : NotificationListenerService() {
          }
          if (callType == RelayCallPolicy.ONGOING ||
              callType == RelayCallPolicy.SCREENING) return
@@ -58,6 +58,19 @@ index ef5e909..56a840b 100644
 +                sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0,
 +                callLike = callType != 0 || callStyle || ringing)
 +        }.getOrDefault(SeloUrgentAlerts.Kind.NONE)
++        if ((urgent != SeloUrgentAlerts.Kind.NONE || SeloUrgentAlerts.watched(sbn.packageName)) &&
++            SeloUrgentAlerts.shapeChanged(sbn.key, "${sbn.notification.category}|${sbn.notification.fullScreenIntent != null}|${sbn.isOngoing}|$urgent")) runCatching {
++            // Shape only (never text), so the diagnostic report shows how alarms and timers are posted.
++            val n = sbn.notification
++            RelayCallSignals.seen(sbn.key, mapOf(
++                "atMillis" to System.currentTimeMillis(), "package" to sbn.packageName, "source" to "selo",
++                "category" to n.category, "fullScreen" to (n.fullScreenIntent != null),
++                "ongoing" to sbn.isOngoing, "channel" to n.channelId, "ageMillis" to (System.currentTimeMillis() - sbn.postTime),
++                "urgent" to urgent.name, "recognized" to (urgent != SeloUrgentAlerts.Kind.NONE),
++            ))
++            if (urgent == SeloUrgentAlerts.Kind.NONE) RelayCallSignals.outcome(sbn.key, "selo_not_urgent")
++            else if (relay == null) RelayCallSignals.outcome(sbn.key, "relay_off")
++        }
 +        if (urgent != SeloUrgentAlerts.Kind.NONE) {
 +            relay?.onUrgentAlert(sbn.packageName, sbn.key, sbn.postTime, urgent)
 +            return
@@ -65,7 +78,7 @@ index ef5e909..56a840b 100644
          runCatching { RelayConversations.observe(sbn.packageName, sbn.notification, sbn.isOngoing, appLabel(sbn.packageName)) }
              .onFailure { RelayConversations.captureError() }
          if (relay == null) return
-@@ -114,6 +125,7 @@ class CalendarNotificationListener : NotificationListenerService() {
+@@ -114,6 +138,7 @@ class CalendarNotificationListener : NotificationListenerService() {
      }
  
      override fun onNotificationRemoved(sbn: StatusBarNotification) {
@@ -74,7 +87,7 @@ index ef5e909..56a840b 100644
      }
  
 diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt
-index c2c0a62..834d144 100644
+index c2c0a62..30f74bd 100644
 --- a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt
 +++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt
 @@ -216,6 +216,7 @@ class CalendarRelayService : Service() {
@@ -85,7 +98,7 @@ index c2c0a62..834d144 100644
          selectedPackages = RelayRuleStore.read(this).selectedPackages
          RelayRuleStore.read(this).let { toneEnabled = it.tone.enabled; keywordRules = it.keywords }
          if (toneEnabled) RelayToneLexicons.preload(this)
-@@ -517,6 +518,66 @@ class CalendarRelayService : Service() {
+@@ -517,6 +518,70 @@ class CalendarRelayService : Service() {
          calls.removed(key)
      }
  
@@ -96,14 +109,17 @@ index c2c0a62..834d144 100644
 +
 +    /** An alarm, timer or full-screen alert from any app: ring the Air until the phone removes it. */
 +    internal fun onUrgentAlert(packageName: String, key: String, postedAt: Long, kind: SeloUrgentAlerts.Kind) {
-+        if (!ready || stopping || !SeloUrgentAlerts.enabled(this)) return
-+        if (key in urgentActive) return
++        if (!ready || stopping) { RelayCallSignals.outcome(key, "relay_not_ready"); return }
++        if (!SeloUrgentAlerts.enabled(this)) { RelayCallSignals.outcome(key, "selo_disabled"); return }
++        if (key in urgentActive) { RelayCallSignals.outcome(key, "still_ringing"); return }
++        // No age limit: a clock app updates its countdown notification into the ringing one, keeping
++        // its key, and an alarm still posted after a relay restart is still ringing.
 +        val now = System.currentTimeMillis()
-+        if (postedAt > now + 5_000 || now - postedAt >= SeloUrgentAlerts.MAX_AGE_MS) return
 +        if (urgentActive.size >= 16) urgentActive.clear()
 +        urgentActive[key] = now
 +        android.util.Log.i("AirRelay", "urgent alert ($kind) from $packageName")
-+        record(nextId(), packageName, postedAt, "detected", match = RelayMatch(RelayPreset.HIGH, 3))
++        RelayCallSignals.outcome(key, "selo_ringing")
++        record(nextId(), packageName, now, "detected", match = RelayMatch(RelayPreset.HIGH, 3))
 +        ringUrgent(packageName, key, postedAt, kind)
 +    }
 +
@@ -132,7 +148,8 @@ index c2c0a62..834d144 100644
 +        val max = if (kind == SeloUrgentAlerts.Kind.ALARM) RING_MAX_MS else SeloUrgentAlerts.REMINDER_RING_MS
 +        fun done(result: RelayWorkerResult) {
 +            urgentRinging = null
-+            record(nextId(), packageName, postedAt, result.stage, result.errorCode, RelayMatch(RelayPreset.HIGH, 3))
++            record(nextId(), packageName, started, result.stage, result.errorCode, RelayMatch(RelayPreset.HIGH, 3))
++            RelayCallSignals.outcome(key, "selo_air_${result.stage}${result.errorCode?.let { ":$it" } ?: ""}")
 +            end()
 +            if (kind == SeloUrgentAlerts.Kind.ALARM && key in urgentActive && !stopping) {
 +                // Ring windows are bounded; an alarm still on screen rings again.
@@ -154,10 +171,10 @@ index c2c0a62..834d144 100644
          val config = RelayRuleStore.read(this)
 diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt
 new file mode 100644
-index 0000000..7e9e564
+index 0000000..e364b4e
 --- /dev/null
 +++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,97 @@
 +package dev.airpulse.fitbit_air_example
 +
 +import android.app.Notification
@@ -204,8 +221,18 @@ index 0000000..7e9e564
 +    const val ALARM_MAX_MS = 10 * 60_000L
 +    /** A reminder rings once, briefly. */
 +    const val REMINDER_RING_MS = 3_000
-+    /** Older posts (re-posts after a restart) never ring. */
-+    const val MAX_AGE_MS = 60_000L
++    /** Clock apps whose every notification shape goes into the diagnostic report. */
++    private val CLOCKS = setOf("com.sec.android.app.clockpackage", "com.google.android.deskclock", "com.android.deskclock")
++    fun watched(packageName: String) = packageName in CLOCKS
++
++    private val shapes = LinkedHashMap<String, String>()
++    /** A countdown re-posts every second: report a notification only when its shape changes. */
++    @Synchronized fun shapeChanged(key: String, shape: String): Boolean {
++        if (shapes[key] == shape) return false
++        if (shapes.size >= 32) shapes.remove(shapes.keys.first())
++        shapes[key] = shape
++        return true
++    }
 +
 +    fun enabled(context: Context): Boolean =
 +        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("urgent_enabled", true)
