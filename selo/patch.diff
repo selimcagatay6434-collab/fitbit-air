@@ -58,7 +58,7 @@ index 0000000..c14b200
 +  }
 +}
 diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
-index ef5e909..27bdc67 100644
+index ef5e909..28c1843 100644
 --- a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
 +++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
 @@ -56,8 +56,16 @@ class CalendarNotificationListener : NotificationListenerService() {
@@ -78,7 +78,7 @@ index ef5e909..27bdc67 100644
                  if (relay == null) RelayCallSignals.outcome(sbn.key, "relay_off")
                  relay?.onIncomingCallNotification(sbn.packageName, sbn.key, sbn.postTime, caller(sbn.notification))
                  return
-@@ -67,10 +75,36 @@ class CalendarNotificationListener : NotificationListenerService() {
+@@ -67,10 +75,37 @@ class CalendarNotificationListener : NotificationListenerService() {
          }
          if (callType == RelayCallPolicy.ONGOING ||
              callType == RelayCallPolicy.SCREENING) return
@@ -112,10 +112,11 @@ index ef5e909..27bdc67 100644
          if (relay == null) return
          if (!relay.acceptsPackage(sbn.packageName)) return
 +        if (dndBlocks) return
++        if (!SeloUrgentAlerts.wristAllowed(this, sbn.packageName, sbn.notification.channelId)) return
          val ranking = runCatching {
              NotificationListenerService.Ranking().takeIf { currentRanking?.getRanking(sbn.key, it) == true }
          }.getOrNull()
-@@ -114,6 +148,7 @@ class CalendarNotificationListener : NotificationListenerService() {
+@@ -114,6 +149,7 @@ class CalendarNotificationListener : NotificationListenerService() {
      }
  
      override fun onNotificationRemoved(sbn: StatusBarNotification) {
@@ -123,7 +124,7 @@ index ef5e909..27bdc67 100644
          CalendarRelayService.active?.onAlertRemoved(sbn.key, call = sbn.notification.category == Notification.CATEGORY_CALL)
      }
  
-@@ -162,6 +197,15 @@ class CalendarNotificationListener : NotificationListenerService() {
+@@ -162,6 +198,15 @@ class CalendarNotificationListener : NotificationListenerService() {
              ?.filter { it.packageName in selectedPackages }
              ?.associate { it.key to latestMessageTimestamp(it.notification) } ?: emptyMap()
  
@@ -421,10 +422,10 @@ index 0000000..ed9ce83
 +}
 diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt
 new file mode 100644
-index 0000000..f3aaa3e
+index 0000000..e233708
 --- /dev/null
 +++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,144 @@
 +package dev.airpulse.fitbit_air_example
 +
 +import android.app.Notification
@@ -488,6 +489,20 @@ index 0000000..f3aaa3e
 +    fun followDnd(context: Context): Boolean =
 +        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("follow_dnd", true)
 +
++    /** Home Assistant companion apps (full and minimal). */
++    private val HA_APPS = setOf("io.homeassistant.companion.android", "io.homeassistant.companion.android.minimal")
++
++    /**
++     * Home Assistant decides which of its notifications reach the wrist: only those posted on the
++     * channel named by "haWristChannel" (default "poignet", i.e. `channel: Poignet` in HA) buzz.
++     * An empty value lets every HA notification through.
++     */
++    fun wristAllowed(context: Context, packageName: String, channelId: String?): Boolean {
++        if (packageName !in HA_APPS) return true
++        val wanted = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("ha_channel", "poignet").orEmpty()
++        return wanted.isEmpty() || channelId.equals(wanted, ignoreCase = true)
++    }
++
 +    fun enabled(context: Context): Boolean =
 +        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("urgent_enabled", true)
 +
@@ -518,6 +533,7 @@ index 0000000..f3aaa3e
 +    fun applyConfig(context: Context, json: JSONObject) {
 +        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 +        if (json.has("followDnd")) prefs.edit().putBoolean("follow_dnd", json.getBoolean("followDnd")).apply()
++        if (json.has("haWristChannel")) prefs.edit().putString("ha_channel", json.getString("haWristChannel")).apply()
 +        if (json.has("urgentAlerts")) prefs.edit().putBoolean("urgent_enabled", json.getBoolean("urgentAlerts")).apply()
 +        json.optJSONObject("rules")?.let { rules ->
 +            RelayRuleStore.update(context) { current ->
@@ -547,6 +563,7 @@ index 0000000..f3aaa3e
 +            .put("listener", CalendarNotificationListener.connected)
 +            .put("followDnd", followDnd(context))
 +            .put("urgentAlerts", enabled(context))
++            .put("haWristChannel", context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("ha_channel", "poignet"))
 +            .put("rules", RelayRuleStore.encode(config).apply { remove("chats"); optJSONObject("calls")?.remove("callers") })
 +            .put("lastSignals", org.json.JSONArray(RelayCallSignals.snapshot().take(3).map { JSONObject(it.filterValues { v -> v != null }) }))
 +    }

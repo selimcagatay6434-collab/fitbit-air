@@ -16,6 +16,7 @@ Air Relay officiel (MIT, © Thore Koritzius) + un petit patch pour Selim.
   le premier reçu est retenu), `b64` (config JSON en base64, même format que le préréglage) et
   `request`. L'appli répond par une notif silencieuse « Air Relay Selo · état » dont le texte est
   l'état en JSON, lue par le capteur « dernière notification » de HA.
+- **Alertes HA** : seules les notifs HA du canal `haWristChannel` (défaut « poignet », `channel: Poignet` côté HA) vibrent.
 - **Appels classiques et Ne pas déranger** : pendant le Ne pas déranger, un appel ne vibre que si
   sa notif passe le filtre (favoris, appels répétés).
 - **Identifiant** `dev.airpulse.airrelay.selo`, nom « Air Relay Selo ».
