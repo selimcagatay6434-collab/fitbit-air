@@ -1,0 +1,277 @@
+diff --git a/example/android/app/build.gradle.kts b/example/android/app/build.gradle.kts
+index d3cf7bf..70e37b6 100644
+--- a/example/android/app/build.gradle.kts
++++ b/example/android/app/build.gradle.kts
+@@ -32,7 +32,7 @@ android {
+ 
+     defaultConfig {
+         // Final: Play and GitHub releases share this ID; it can never change.
+-        applicationId = "dev.airpulse.airrelay"
++        applicationId = "dev.airpulse.airrelay.selo"
+         minSdk = flutter.minSdkVersion
+         targetSdk = flutter.targetSdkVersion
+         versionCode = flutter.versionCode
+diff --git a/example/android/app/src/main/AndroidManifest.xml b/example/android/app/src/main/AndroidManifest.xml
+index 65ad699..f1f5afd 100644
+--- a/example/android/app/src/main/AndroidManifest.xml
++++ b/example/android/app/src/main/AndroidManifest.xml
+@@ -10,7 +10,7 @@
+         android:allowBackup="false"
+         android:fullBackupContent="@xml/backup_rules"
+         android:dataExtractionRules="@xml/data_extraction_rules"
+-        android:label="Air Relay"
++        android:label="Air Relay Selo"
+         android:name="${applicationName}"
+         android:icon="@mipmap/ic_launcher">
+         <service android:name=".HeadlessHapticService"
+@@ -19,7 +19,7 @@
+             android:exported="false" android:foregroundServiceType="connectedDevice" />
+         <service android:name=".CalendarNotificationListener"
+             android:exported="true"
+-            android:label="Air Relay"
++            android:label="Air Relay Selo"
+             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+             <intent-filter>
+                 <action android:name="android.service.notification.NotificationListenerService" />
+diff --git a/example/android/app/src/main/assets/selo_preset.json b/example/android/app/src/main/assets/selo_preset.json
+new file mode 100644
+index 0000000..eb93d7b
+--- /dev/null
++++ b/example/android/app/src/main/assets/selo_preset.json
+@@ -0,0 +1,4 @@
++{
++  "presetVersion": 0,
++  "urgentAlerts": true
++}
+diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
+index ef5e909..56a840b 100644
+--- a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
++++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
+@@ -67,6 +67,17 @@ class CalendarNotificationListener : NotificationListenerService() {
+         }
+         if (callType == RelayCallPolicy.ONGOING ||
+             callType == RelayCallPolicy.SCREENING) return
++        // Selo fork: alarms, timers and full-screen alerts from any app ring like a call.
++        val urgent = runCatching {
++            SeloUrgentAlerts.classify(sbn.packageName, packageName, sbn.notification.category,
++                sbn.notification.fullScreenIntent != null,
++                sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0,
++                callLike = callType != 0 || callStyle || ringing)
++        }.getOrDefault(SeloUrgentAlerts.Kind.NONE)
++        if (urgent != SeloUrgentAlerts.Kind.NONE) {
++            relay?.onUrgentAlert(sbn.packageName, sbn.key, sbn.postTime, urgent)
++            return
++        }
+         runCatching { RelayConversations.observe(sbn.packageName, sbn.notification, sbn.isOngoing, appLabel(sbn.packageName)) }
+             .onFailure { RelayConversations.captureError() }
+         if (relay == null) return
+@@ -114,6 +125,7 @@ class CalendarNotificationListener : NotificationListenerService() {
+     }
+ 
+     override fun onNotificationRemoved(sbn: StatusBarNotification) {
++        CalendarRelayService.active?.onUrgentRemoved(sbn.key)
+         CalendarRelayService.active?.onAlertRemoved(sbn.key, call = sbn.notification.category == Notification.CATEGORY_CALL)
+     }
+ 
+diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt
+index c2c0a62..834d144 100644
+--- a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt
++++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt
+@@ -216,6 +216,7 @@ class CalendarRelayService : Service() {
+         if (engine != null || waitingForListener) return START_STICKY
+         // Null after Android restarted the sticky service in a new process.
+         resumeReason = intent?.getStringExtra(RESUME_REASON) ?: if (intent == null) "process" else null
++        SeloUrgentAlerts.applyPreset(this)
+         selectedPackages = RelayRuleStore.read(this).selectedPackages
+         RelayRuleStore.read(this).let { toneEnabled = it.tone.enabled; keywordRules = it.keywords }
+         if (toneEnabled) RelayToneLexicons.preload(this)
+@@ -517,6 +518,66 @@ class CalendarRelayService : Service() {
+         calls.removed(key)
+     }
+ 
++    /** Selo fork: urgent alerts (alarms, timers, full-screen alerts) ringing now, by key, with their start. */
++    private val urgentActive = mutableMapOf<String, Long>()
++    /** The urgent alert the Air is ringing for. */
++    private var urgentRinging: String? = null
++
++    /** An alarm, timer or full-screen alert from any app: ring the Air until the phone removes it. */
++    internal fun onUrgentAlert(packageName: String, key: String, postedAt: Long, kind: SeloUrgentAlerts.Kind) {
++        if (!ready || stopping || !SeloUrgentAlerts.enabled(this)) return
++        if (key in urgentActive) return
++        val now = System.currentTimeMillis()
++        if (postedAt > now + 5_000 || now - postedAt >= SeloUrgentAlerts.MAX_AGE_MS) return
++        if (urgentActive.size >= 16) urgentActive.clear()
++        urgentActive[key] = now
++        android.util.Log.i("AirRelay", "urgent alert ($kind) from $packageName")
++        record(nextId(), packageName, postedAt, "detected", match = RelayMatch(RelayPreset.HIGH, 3))
++        ringUrgent(packageName, key, postedAt, kind)
++    }
++
++    internal fun onUrgentRemoved(key: String) {
++        if (urgentActive.remove(key) == null) return
++        if (urgentRinging == key) {
++            android.util.Log.i("AirRelay", "urgent ring stopped: alert removed")
++            channel?.invokeMethod("stopRing", null)
++        }
++    }
++
++    private fun ringUrgent(packageName: String, key: String, postedAt: Long, kind: SeloUrgentAlerts.Kind) {
++        val started = urgentActive[key] ?: return
++        if (stopping || System.currentTimeMillis() - started >= SeloUrgentAlerts.ALARM_MAX_MS) {
++            urgentActive.remove(key); return
++        }
++        val worker = channel
++        if (worker == null) { urgentActive.remove(key); return }
++        // A call or Find my Air holds the Air: try again shortly, while the alert still rings.
++        if (activeRing != null || findRinging || urgentRinging != null) {
++            handler.postDelayed({ ringUrgent(packageName, key, postedAt, kind) }, 2_000); return
++        }
++        urgentRinging = key
++        begin()
++        refreshDeadline()
++        val max = if (kind == SeloUrgentAlerts.Kind.ALARM) RING_MAX_MS else SeloUrgentAlerts.REMINDER_RING_MS
++        fun done(result: RelayWorkerResult) {
++            urgentRinging = null
++            record(nextId(), packageName, postedAt, result.stage, result.errorCode, RelayMatch(RelayPreset.HIGH, 3))
++            end()
++            if (kind == SeloUrgentAlerts.Kind.ALARM && key in urgentActive && !stopping) {
++                // Ring windows are bounded; an alarm still on screen rings again.
++                handler.postDelayed({ ringUrgent(packageName, key, postedAt, kind) }, 1_000)
++            } else {
++                urgentActive.remove(key)
++            }
++        }
++        worker.invokeMethod("ring", mapOf("intensity" to null, "gapMillis" to RING_GAP_MS, "maxMillis" to max),
++            object : MethodChannel.Result {
++                override fun success(result: Any?) = done(RelayWorkerResult.decode(result))
++                override fun error(code: String, message: String?, details: Any?) = done(RelayWorkerResult("failed", "WORKER_ERROR"))
++                override fun notImplemented() = done(RelayWorkerResult("failed", "WORKER_UNAVAILABLE"))
++            })
++    }
++
+     internal fun testPulse(preset: String? = null, completion: ((RelayWorkerResult) -> Unit)? = null) {
+         check(ready && !stopping) { "Wait until the relay is listening." }
+         val config = RelayRuleStore.read(this)
+diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt
+new file mode 100644
+index 0000000..7e9e564
+--- /dev/null
++++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt
+@@ -0,0 +1,87 @@
++package dev.airpulse.fitbit_air_example
++
++import android.app.Notification
++import android.content.Context
++import org.json.JSONObject
++
++/**
++ * Selo fork: alerts that ring on the phone like a call, from any app.
++ *
++ * Upstream Air Relay ignores ongoing notifications, so an alarm or a timer
++ * ringing in a clock app never reaches the Air. Here, every notification that
++ * declares itself an alarm (category "alarm") or takes over the screen
++ * (full-screen intent) rings the Air about once a second until the phone
++ * removes it, from any app and through quiet hours: alarms, timers, alarm
++ * apps, pill reminders, VoIP calls without the call category. A reminder
++ * (category "reminder") gets one short ring.
++ *
++ * Calls keep their own upstream path (category "call" or a declared call
++ * type), and group summaries and this app's own notifications never count.
++ * A countdown timer has neither the alarm category nor a full-screen intent,
++ * so it stays quiet until it rings.
++ */
++internal object SeloUrgentAlerts {
++    enum class Kind { NONE, ALARM, REMINDER }
++
++    /** Pure, so it is unit-tested without Android. */
++    fun classify(
++        packageName: String,
++        ownPackage: String,
++        category: String?,
++        fullScreen: Boolean,
++        groupSummary: Boolean,
++        callLike: Boolean,
++    ): Kind = when {
++        packageName == ownPackage || groupSummary || callLike -> Kind.NONE
++        category == Notification.CATEGORY_CALL -> Kind.NONE
++        category == Notification.CATEGORY_ALARM -> Kind.ALARM
++        fullScreen -> Kind.ALARM
++        category == Notification.CATEGORY_REMINDER -> Kind.REMINDER
++        else -> Kind.NONE
++    }
++
++    /** An alarm rings again after each ring window until removed, for at most this long. */
++    const val ALARM_MAX_MS = 10 * 60_000L
++    /** A reminder rings once, briefly. */
++    const val REMINDER_RING_MS = 3_000
++    /** Older posts (re-posts after a restart) never ring. */
++    const val MAX_AGE_MS = 60_000L
++
++    fun enabled(context: Context): Boolean =
++        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("urgent_enabled", true)
++
++    /**
++     * Settings chosen for Selim, shipped in the build (assets/selo_preset.json).
++     * Applied once per presetVersion, so a new preset reaches the phone with the
++     * next automatic update; settings changed by hand stay until a newer preset.
++     * No remote entry point: the only way in is a signed build.
++     */
++    fun applyPreset(context: Context) {
++        runCatching {
++            val raw = context.assets.open("selo_preset.json").bufferedReader().use { it.readText() }
++            val json = JSONObject(raw)
++            val version = json.optInt("presetVersion", 0)
++            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++            if (version <= prefs.getInt("preset_applied", 0)) return
++            if (json.has("urgentAlerts")) prefs.edit().putBoolean("urgent_enabled", json.getBoolean("urgentAlerts")).apply()
++            json.optJSONObject("rules")?.let { rules ->
++                // Only what the preset names changes (an app in apps, a field in calls, …).
++                RelayRuleStore.update(context) { current ->
++                    val merged = RelayRuleStore.encode(current)
++                    rules.keys().forEach { key ->
++                        val value = rules.get(key)
++                        val existing = merged.optJSONObject(key)
++                        // Objects merge one level deep: a preset can add one app without listing the others.
++                        if (value is JSONObject && existing != null) value.keys().forEach { existing.put(it, value.get(it)) }
++                        else merged.put(key, value)
++                    }
++                    RelayRuleStore.decode(merged)
++                }
++            }
++            prefs.edit().putInt("preset_applied", version).apply()
++            android.util.Log.i("AirRelay", "selo preset $version applied")
++        }.onFailure { android.util.Log.w("AirRelay", "selo preset not applied", it) }
++    }
++
++    private const val PREFS = "selo"
++}
+diff --git a/example/android/app/src/test/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlertsTest.kt b/example/android/app/src/test/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlertsTest.kt
+new file mode 100644
+index 0000000..a51510f
+--- /dev/null
++++ b/example/android/app/src/test/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlertsTest.kt
+@@ -0,0 +1,24 @@
++package dev.airpulse.fitbit_air_example
++
++import org.junit.Assert.assertEquals
++import org.junit.Test
++import dev.airpulse.fitbit_air_example.SeloUrgentAlerts.Kind
++
++class SeloUrgentAlertsTest {
++    private val own = "dev.airpulse.airrelay.selo"
++    private val clock = "com.sec.android.app.clockpackage"
++
++    private fun kind(category: String?, fullScreen: Boolean = false, summary: Boolean = false,
++                     callLike: Boolean = false, pkg: String = clock) =
++        SeloUrgentAlerts.classify(pkg, own, category, fullScreen, summary, callLike)
++
++    @Test fun ringingAlarmRings() = assertEquals(Kind.ALARM, kind("alarm"))
++    @Test fun fullScreenAlertRingsFromAnyApp() = assertEquals(Kind.ALARM, kind(null, fullScreen = true, pkg = "com.alarmy"))
++    @Test fun countdownTimerStaysQuiet() = assertEquals(Kind.NONE, kind("progress"))
++    @Test fun plainOngoingStaysQuiet() = assertEquals(Kind.NONE, kind(null))
++    @Test fun reminderGetsShortRing() = assertEquals(Kind.REMINDER, kind("reminder"))
++    @Test fun callsKeepUpstreamPath() = assertEquals(Kind.NONE, kind("call", fullScreen = true))
++    @Test fun callStyleKeepsUpstreamPath() = assertEquals(Kind.NONE, kind(null, fullScreen = true, callLike = true))
++    @Test fun groupSummaryNeverRings() = assertEquals(Kind.NONE, kind("alarm", summary = true))
++    @Test fun ownNotificationNeverRings() = assertEquals(Kind.NONE, kind("alarm", pkg = own))
++}
