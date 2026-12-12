@@ -44,10 +44,27 @@ index 0000000..eb93d7b
 +  "urgentAlerts": true
 +}
 diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
-index ef5e909..0cdd894 100644
+index ef5e909..9d42176 100644
 --- a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
 +++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
-@@ -67,6 +67,30 @@ class CalendarNotificationListener : NotificationListenerService() {
+@@ -56,8 +56,16 @@ class CalendarNotificationListener : NotificationListenerService() {
+             RelayCallSignals.seen(sbn.key, signal)
+             android.util.Log.i("AirRelay", "call-like notification: $signal")
+         }
++        // Selo fork: follow the phone's Do Not Disturb. What it silences on the phone stays quiet on
++        // the wrist; what it lets through (chosen people, repeat callers, alarms) still buzzes.
++        val dndBlocks = runCatching {
++            SeloUrgentAlerts.followDnd(this) && currentInterruptionFilter > NotificationListenerService.INTERRUPTION_FILTER_ALL &&
++                NotificationListenerService.Ranking().takeIf { currentRanking?.getRanking(sbn.key, it) == true }
++                    ?.matchesInterruptionFilter() == false
++        }.getOrDefault(false)
+         when (RelayCallPolicy.route(callType, sbn.notification.category == Notification.CATEGORY_CALL, ringing, callStyle, declaredType)) {
+             RelayCallPolicy.Route.INCOMING -> {
++                if (dndBlocks) { RelayCallSignals.outcome(sbn.key, "selo_dnd"); return }
+                 if (relay == null) RelayCallSignals.outcome(sbn.key, "relay_off")
+                 relay?.onIncomingCallNotification(sbn.packageName, sbn.key, sbn.postTime, caller(sbn.notification))
+                 return
+@@ -67,10 +75,36 @@ class CalendarNotificationListener : NotificationListenerService() {
          }
          if (callType == RelayCallPolicy.ONGOING ||
              callType == RelayCallPolicy.SCREENING) return
@@ -72,13 +89,19 @@ index ef5e909..0cdd894 100644
 +            else if (relay == null) RelayCallSignals.outcome(sbn.key, "relay_off")
 +        }
 +        if (urgent != SeloUrgentAlerts.Kind.NONE) {
++            if (dndBlocks) { RelayCallSignals.outcome(sbn.key, "selo_dnd"); return }
 +            relay?.onUrgentAlert(sbn.packageName, sbn.key, sbn.postTime, urgent)
 +            return
 +        }
          runCatching { RelayConversations.observe(sbn.packageName, sbn.notification, sbn.isOngoing, appLabel(sbn.packageName)) }
              .onFailure { RelayConversations.captureError() }
          if (relay == null) return
-@@ -114,6 +138,7 @@ class CalendarNotificationListener : NotificationListenerService() {
+         if (!relay.acceptsPackage(sbn.packageName)) return
++        if (dndBlocks) return
+         val ranking = runCatching {
+             NotificationListenerService.Ranking().takeIf { currentRanking?.getRanking(sbn.key, it) == true }
+         }.getOrNull()
+@@ -114,6 +148,7 @@ class CalendarNotificationListener : NotificationListenerService() {
      }
  
      override fun onNotificationRemoved(sbn: StatusBarNotification) {
@@ -246,10 +269,10 @@ index c2c0a62..aa98930 100644
          /** Find my Air rings for at most 30 s: the ring holds the Air, so Google Health waits. */
 diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt
 new file mode 100644
-index 0000000..e364b4e
+index 0000000..5560549
 --- /dev/null
 +++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,102 @@
 +package dev.airpulse.fitbit_air_example
 +
 +import android.app.Notification
@@ -309,6 +332,10 @@ index 0000000..e364b4e
 +        return true
 +    }
 +
++    /** Follow the phone's Do Not Disturb (on by default; preset key "followDnd"). */
++    fun followDnd(context: Context): Boolean =
++        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("follow_dnd", true)
++
 +    fun enabled(context: Context): Boolean =
 +        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("urgent_enabled", true)
 +
@@ -325,6 +352,7 @@ index 0000000..e364b4e
 +            val version = json.optInt("presetVersion", 0)
 +            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 +            if (version <= prefs.getInt("preset_applied", 0)) return
++            if (json.has("followDnd")) prefs.edit().putBoolean("follow_dnd", json.getBoolean("followDnd")).apply()
 +            if (json.has("urgentAlerts")) prefs.edit().putBoolean("urgent_enabled", json.getBoolean("urgentAlerts")).apply()
 +            json.optJSONObject("rules")?.let { rules ->
 +                // Only what the preset names changes (an app in apps, a field in calls, …).

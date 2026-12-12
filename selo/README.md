@@ -10,6 +10,7 @@ Air Relay officiel (MIT, © Thore Koritzius) + un petit patch pour Selim.
 - **Préréglages** : `assets/selo_preset.json` (dans le patch) est appliqué une fois par
   `presetVersion`. Il peut fixer `urgentAlerts` et n'importe quelle partie des réglages
   (`rules` : `apps`, `calls`, `silence`, `keywords`…), fusionnée avec les réglages actuels.
+- **Ne pas déranger** : ce que le Ne pas déranger du téléphone coupe ne vibre pas ; ce qu'il laisse passer (contacts choisis, appels répétés, alarmes) vibre. Clé de préréglage `followDnd`.
 - **Identifiant** `dev.airpulse.airrelay.selo`, nom « Air Relay Selo ».
 
 ## Fichiers
