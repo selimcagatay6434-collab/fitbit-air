@@ -345,10 +345,10 @@ index c2c0a62..7efdbc3 100644
          /** Find my Air rings for at most 30 s: the ring holds the Air, so Google Health waits. */
 diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloConfigReceiver.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloConfigReceiver.kt
 new file mode 100644
-index 0000000..ed9ce83
+index 0000000..e55128b
 --- /dev/null
 +++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloConfigReceiver.kt
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,74 @@
 +package dev.airpulse.fitbit_air_example
 +
 +import android.app.NotificationChannel
@@ -411,6 +411,9 @@ index 0000000..ed9ce83
 +                    .setContentTitle("Air Relay Selo · état")
 +                    .setContentText(text)
 +                    .setStyle(android.app.Notification.BigTextStyle().bigText(text))
++                    // Groupe propre : sinon One UI regroupe la notif avec celle du relais
++                    // et Home Assistant ne voit que le résumé, sans titre ni texte.
++                    .setGroup("selo_status")
 +                    .setOnlyAlertOnce(true)
 +                    .setAutoCancel(true)
 +                    .setTimeoutAfter(10 * 60_000L)
