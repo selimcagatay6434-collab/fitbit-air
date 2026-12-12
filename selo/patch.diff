@@ -87,10 +87,67 @@ index ef5e909..0cdd894 100644
      }
  
 diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt
-index c2c0a62..30f74bd 100644
+index c2c0a62..aa98930 100644
 --- a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt
 +++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt
-@@ -216,6 +216,7 @@ class CalendarRelayService : Service() {
+@@ -137,6 +137,56 @@ class CalendarRelayService : Service() {
+         val filter = IntentFilter().apply { addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED) }
+         if (Build.VERSION.SDK_INT >= 33) registerReceiver(clockReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+         else @Suppress("DEPRECATION") registerReceiver(clockReceiver, filter)
++        startAlarmAudioWatch()
++    }
++
++    /**
++     * Selo fork: any app playing an alarm sound (audio usage ALARM) rings the Air until the
++     * sound stops. Samsung's Clock posts a ringing timer as a plain ongoing notification with
++     * no alarm category, so the sound is the one signal every alarm and timer shares.
++     * Only the usage of other apps' playback is read, never what plays.
++     */
++    private var alarmAudioCallback: Any? = null
++    private val alarmAudioEnd = Runnable { onUrgentRemoved(ALARM_AUDIO_KEY) }
++
++    private fun startAlarmAudioWatch() {
++        if (Build.VERSION.SDK_INT < 26) return
++        runCatching {
++            val audio = getSystemService(android.media.AudioManager::class.java)
++            val callback = object : android.media.AudioManager.AudioPlaybackCallback() {
++                override fun onPlaybackConfigChanged(configs: MutableList<android.media.AudioPlaybackConfiguration>) {
++                    onAlarmAudio(configs.any { it.audioAttributes.usage == android.media.AudioAttributes.USAGE_ALARM })
++                }
++            }
++            audio.registerAudioPlaybackCallback(callback, handler)
++            alarmAudioCallback = callback
++            onAlarmAudio(audio.activePlaybackConfigurations.any { it.audioAttributes.usage == android.media.AudioAttributes.USAGE_ALARM })
++        }.onFailure { android.util.Log.w("AirRelay", "alarm sound watch unavailable", it) }
++    }
++
++    private fun stopAlarmAudioWatch() {
++        if (Build.VERSION.SDK_INT < 26) return
++        runCatching {
++            (alarmAudioCallback as? android.media.AudioManager.AudioPlaybackCallback)?.let {
++                getSystemService(android.media.AudioManager::class.java).unregisterAudioPlaybackCallback(it)
++            }
++        }
++        alarmAudioCallback = null
++    }
++
++    private fun onAlarmAudio(playing: Boolean) {
++        if (playing) {
++            handler.removeCallbacks(alarmAudioEnd)
++            if (ALARM_AUDIO_KEY in urgentActive) return
++            RelayCallSignals.seen(ALARM_AUDIO_KEY, mapOf(
++                "atMillis" to System.currentTimeMillis(), "source" to "selo_alarm_sound", "recognized" to true,
++            ))
++            onUrgentAlert("alarm_sound", ALARM_AUDIO_KEY, System.currentTimeMillis(), SeloUrgentAlerts.Kind.ALARM)
++        } else if (ALARM_AUDIO_KEY in urgentActive) {
++            // Some clocks restart their player between loops: end only once the sound stays off.
++            handler.removeCallbacks(alarmAudioEnd)
++            handler.postDelayed(alarmAudioEnd, 1_500)
++        }
+     }
+ 
+     fun settingsChanged() {
+@@ -216,6 +266,7 @@ class CalendarRelayService : Service() {
          if (engine != null || waitingForListener) return START_STICKY
          // Null after Android restarted the sticky service in a new process.
          resumeReason = intent?.getStringExtra(RESUME_REASON) ?: if (intent == null) "process" else null
@@ -98,7 +155,7 @@ index c2c0a62..30f74bd 100644
          selectedPackages = RelayRuleStore.read(this).selectedPackages
          RelayRuleStore.read(this).let { toneEnabled = it.tone.enabled; keywordRules = it.keywords }
          if (toneEnabled) RelayToneLexicons.preload(this)
-@@ -517,6 +518,70 @@ class CalendarRelayService : Service() {
+@@ -517,6 +568,70 @@ class CalendarRelayService : Service() {
          calls.removed(key)
      }
  
@@ -169,6 +226,24 @@ index c2c0a62..30f74bd 100644
      internal fun testPulse(preset: String? = null, completion: ((RelayWorkerResult) -> Unit)? = null) {
          check(ready && !stopping) { "Wait until the relay is listening." }
          val config = RelayRuleStore.read(this)
+@@ -768,6 +883,8 @@ class CalendarRelayService : Service() {
+     }
+ 
+     override fun onDestroy() {
++        stopAlarmAudioWatch()
++        handler.removeCallbacks(alarmAudioEnd)
+         reminders.clear()
+         ready = false
+         stopping = true
+@@ -816,6 +933,8 @@ class CalendarRelayService : Service() {
+     companion object {
+         /** About one pulse a second, as measured in the held-session ring PR. */
+         private const val RING_GAP_MS = 800
++        /** The ring started by an alarm sound, whichever app plays it. */
++        private const val ALARM_AUDIO_KEY = "selo:alarm_sound"
+         /** Phones ring for about 30–60 s; the ring also stops as soon as the call does. */
+         private const val RING_MAX_MS = 45_000
+         /** Find my Air rings for at most 30 s: the ring holds the Air, so Google Health waits. */
 diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt
 new file mode 100644
 index 0000000..e364b4e
