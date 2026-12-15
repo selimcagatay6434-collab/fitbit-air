@@ -1,8 +1,8 @@
 diff --git a/example/android/app/build.gradle.kts b/example/android/app/build.gradle.kts
-index d3cf7bf..70e37b6 100644
+index 057a812..5e7ab79 100644
 --- a/example/android/app/build.gradle.kts
 +++ b/example/android/app/build.gradle.kts
-@@ -32,7 +32,7 @@ android {
+@@ -29,7 +29,7 @@ android {
  
      defaultConfig {
          // Final: Play and GitHub releases share this ID; it can never change.
@@ -58,10 +58,10 @@ index 0000000..c14b200
 +  }
 +}
 diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
-index ef5e909..df9153c 100644
+index 8c74037..53fed75 100644
 --- a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
 +++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
-@@ -56,8 +56,16 @@ class CalendarNotificationListener : NotificationListenerService() {
+@@ -62,8 +62,16 @@ class CalendarNotificationListener : NotificationListenerService() {
              RelayCallSignals.seen(sbn.key, signal)
              android.util.Log.i("AirRelay", "call-like notification: $signal")
          }
@@ -72,13 +72,13 @@ index ef5e909..df9153c 100644
 +                NotificationListenerService.Ranking().takeIf { currentRanking?.getRanking(sbn.key, it) == true }
 +                    ?.matchesInterruptionFilter() == false
 +        }.getOrDefault(false)
-         when (RelayCallPolicy.route(callType, sbn.notification.category == Notification.CATEGORY_CALL, ringing, callStyle, declaredType)) {
+         when (RelayCallPolicy.route(callType, isCall, ringing, callStyle, declaredType)) {
              RelayCallPolicy.Route.INCOMING -> {
 +                if (dndBlocks) { RelayCallSignals.outcome(sbn.key, "selo_dnd"); return }
                  if (relay == null) RelayCallSignals.outcome(sbn.key, "relay_off")
-                 relay?.onIncomingCallNotification(sbn.packageName, sbn.key, sbn.postTime, caller(sbn.notification))
+                 relay?.onIncomingCallNotification(sbn.packageName, sbn.key, sbn.postTime, caller(n))
                  return
-@@ -67,10 +75,38 @@ class CalendarNotificationListener : NotificationListenerService() {
+@@ -73,10 +81,37 @@ class CalendarNotificationListener : NotificationListenerService() {
          }
          if (callType == RelayCallPolicy.ONGOING ||
              callType == RelayCallPolicy.SCREENING) return
@@ -93,7 +93,6 @@ index ef5e909..df9153c 100644
 +        if ((urgent != SeloUrgentAlerts.Kind.NONE || SeloUrgentAlerts.watched(sbn.packageName)) &&
 +            SeloUrgentAlerts.shapeChanged(sbn.key, "${sbn.notification.category}|${sbn.notification.fullScreenIntent != null}|${sbn.isOngoing}|$urgent")) runCatching {
 +            // Shape only (never text), so the diagnostic report shows how alarms and timers are posted.
-+            val n = sbn.notification
 +            RelayCallSignals.seen(sbn.key, mapOf(
 +                "atMillis" to System.currentTimeMillis(), "package" to sbn.packageName, "source" to "selo",
 +                "category" to n.category, "fullScreen" to (n.fullScreenIntent != null),
@@ -108,7 +107,7 @@ index ef5e909..df9153c 100644
 +            relay?.onUrgentAlert(sbn.packageName, sbn.key, sbn.postTime, urgent)
 +            return
 +        }
-         runCatching { RelayConversations.observe(sbn.packageName, sbn.notification, sbn.isOngoing, appLabel(sbn.packageName)) }
+         runCatching { RelayConversations.observe(sbn.packageName, n, sbn.isOngoing, appLabel(sbn.packageName)) }
              .onFailure { RelayConversations.captureError() }
          if (relay == null) return
          if (!relay.acceptsPackage(sbn.packageName)) return
@@ -117,7 +116,7 @@ index ef5e909..df9153c 100644
          val ranking = runCatching {
              NotificationListenerService.Ranking().takeIf { currentRanking?.getRanking(sbn.key, it) == true }
          }.getOrNull()
-@@ -114,6 +150,7 @@ class CalendarNotificationListener : NotificationListenerService() {
+@@ -119,6 +154,7 @@ class CalendarNotificationListener : NotificationListenerService() {
      }
  
      override fun onNotificationRemoved(sbn: StatusBarNotification) {
@@ -125,7 +124,7 @@ index ef5e909..df9153c 100644
          CalendarRelayService.active?.onAlertRemoved(sbn.key, call = sbn.notification.category == Notification.CATEGORY_CALL)
      }
  
-@@ -162,6 +199,15 @@ class CalendarNotificationListener : NotificationListenerService() {
+@@ -167,6 +203,15 @@ class CalendarNotificationListener : NotificationListenerService() {
              ?.filter { it.packageName in selectedPackages }
              ?.associate { it.key to latestMessageTimestamp(it.notification) } ?: emptyMap()
  
@@ -142,10 +141,10 @@ index ef5e909..df9153c 100644
              .filter { callType(it.notification) == RelayCallPolicy.INCOMING }
              .map { it.key }
 diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt
-index c2c0a62..7efdbc3 100644
+index aa73cc7..9c579ae 100644
 --- a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt
 +++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarRelayService.kt
-@@ -67,12 +67,15 @@ class CalendarRelayService : Service() {
+@@ -67,6 +67,7 @@ class CalendarRelayService : Service() {
      )
      /** Phone (SIM) calls from Android's call state, once the Phone permission is allowed. */
      private val phoneCalls = RelayPhoneCalls(this) { state ->
@@ -153,6 +152,7 @@ index c2c0a62..7efdbc3 100644
          if (state != PhoneCallState.RINGING) repeatCallers.ended(RelayPhoneCalls.KEY)
          calls.callState(state)
      }
+@@ -80,6 +81,8 @@ class CalendarRelayService : Service() {
      private var wakeLock: PowerManager.WakeLock? = null
      private var pending = 0
      private var ready = false
@@ -161,7 +161,7 @@ index c2c0a62..7efdbc3 100644
      private var stopping = false
      private var sequence = 0
      private val inFlight = mutableMapOf<String, Pair<String?, Long>>()
-@@ -137,6 +140,56 @@ class CalendarRelayService : Service() {
+@@ -144,6 +147,56 @@ class CalendarRelayService : Service() {
          val filter = IntentFilter().apply { addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED) }
          if (Build.VERSION.SDK_INT >= 33) registerReceiver(clockReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
          else @Suppress("DEPRECATION") registerReceiver(clockReceiver, filter)
@@ -218,15 +218,15 @@ index c2c0a62..7efdbc3 100644
      }
  
      fun settingsChanged() {
-@@ -216,6 +269,7 @@ class CalendarRelayService : Service() {
+@@ -223,6 +276,7 @@ class CalendarRelayService : Service() {
          if (engine != null || waitingForListener) return START_STICKY
          // Null after Android restarted the sticky service in a new process.
          resumeReason = intent?.getStringExtra(RESUME_REASON) ?: if (intent == null) "process" else null
 +        SeloUrgentAlerts.applyPreset(this)
-         selectedPackages = RelayRuleStore.read(this).selectedPackages
-         RelayRuleStore.read(this).let { toneEnabled = it.tone.enabled; keywordRules = it.keywords }
-         if (toneEnabled) RelayToneLexicons.preload(this)
-@@ -424,7 +478,28 @@ class CalendarRelayService : Service() {
+         val startConfig = RelayRuleStore.read(this)
+         selectedPackages = startConfig.selectedPackages
+         toneEnabled = startConfig.tone.enabled
+@@ -427,7 +481,28 @@ class CalendarRelayService : Service() {
          return dialer
      }
  
@@ -255,7 +255,7 @@ index c2c0a62..7efdbc3 100644
          val dialer = callStateSignal()
          android.util.Log.i("AirRelay", "phone call ringing (call state)")
          onIncomingCall(dialer, RelayPhoneCalls.KEY, System.currentTimeMillis(), phoneCall = true, caller = caller)
-@@ -517,6 +592,70 @@ class CalendarRelayService : Service() {
+@@ -534,6 +609,70 @@ class CalendarRelayService : Service() {
          calls.removed(key)
      }
  
@@ -326,7 +326,7 @@ index c2c0a62..7efdbc3 100644
      internal fun testPulse(preset: String? = null, completion: ((RelayWorkerResult) -> Unit)? = null) {
          check(ready && !stopping) { "Wait until the relay is listening." }
          val config = RelayRuleStore.read(this)
-@@ -768,6 +907,8 @@ class CalendarRelayService : Service() {
+@@ -790,6 +929,8 @@ class CalendarRelayService : Service() {
      }
  
      override fun onDestroy() {
@@ -335,7 +335,7 @@ index c2c0a62..7efdbc3 100644
          reminders.clear()
          ready = false
          stopping = true
-@@ -816,6 +957,8 @@ class CalendarRelayService : Service() {
+@@ -839,6 +980,8 @@ class CalendarRelayService : Service() {
      companion object {
          /** About one pulse a second, as measured in the held-session ring PR. */
          private const val RING_GAP_MS = 800
