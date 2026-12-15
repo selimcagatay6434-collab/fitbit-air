@@ -1,8 +1,8 @@
 diff --git a/example/android/app/build.gradle.kts b/example/android/app/build.gradle.kts
-index d3cf7bf..70e37b6 100644
+index 057a812..5e7ab79 100644
 --- a/example/android/app/build.gradle.kts
 +++ b/example/android/app/build.gradle.kts
-@@ -32,7 +32,7 @@ android {
+@@ -29,7 +29,7 @@ android {
  
      defaultConfig {
          // Final: Play and GitHub releases share this ID; it can never change.
@@ -58,7 +58,7 @@ index 0000000..c14b200
 +  }
 +}
 diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
-index ef5e909..28c1843 100644
+index ef5e909..df9153c 100644
 --- a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
 +++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/CalendarNotificationListener.kt
 @@ -56,8 +56,16 @@ class CalendarNotificationListener : NotificationListenerService() {
@@ -78,7 +78,7 @@ index ef5e909..28c1843 100644
                  if (relay == null) RelayCallSignals.outcome(sbn.key, "relay_off")
                  relay?.onIncomingCallNotification(sbn.packageName, sbn.key, sbn.postTime, caller(sbn.notification))
                  return
-@@ -67,10 +75,37 @@ class CalendarNotificationListener : NotificationListenerService() {
+@@ -67,10 +75,38 @@ class CalendarNotificationListener : NotificationListenerService() {
          }
          if (callType == RelayCallPolicy.ONGOING ||
              callType == RelayCallPolicy.SCREENING) return
@@ -87,7 +87,8 @@ index ef5e909..28c1843 100644
 +            SeloUrgentAlerts.classify(sbn.packageName, packageName, sbn.notification.category,
 +                sbn.notification.fullScreenIntent != null,
 +                sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0,
-+                callLike = callType != 0 || callStyle || ringing)
++                callLike = callType != 0 || callStyle || ringing,
++                channelId = sbn.notification.channelId)
 +        }.getOrDefault(SeloUrgentAlerts.Kind.NONE)
 +        if ((urgent != SeloUrgentAlerts.Kind.NONE || SeloUrgentAlerts.watched(sbn.packageName)) &&
 +            SeloUrgentAlerts.shapeChanged(sbn.key, "${sbn.notification.category}|${sbn.notification.fullScreenIntent != null}|${sbn.isOngoing}|$urgent")) runCatching {
@@ -116,7 +117,7 @@ index ef5e909..28c1843 100644
          val ranking = runCatching {
              NotificationListenerService.Ranking().takeIf { currentRanking?.getRanking(sbn.key, it) == true }
          }.getOrNull()
-@@ -114,6 +149,7 @@ class CalendarNotificationListener : NotificationListenerService() {
+@@ -114,6 +150,7 @@ class CalendarNotificationListener : NotificationListenerService() {
      }
  
      override fun onNotificationRemoved(sbn: StatusBarNotification) {
@@ -124,7 +125,7 @@ index ef5e909..28c1843 100644
          CalendarRelayService.active?.onAlertRemoved(sbn.key, call = sbn.notification.category == Notification.CATEGORY_CALL)
      }
  
-@@ -162,6 +198,15 @@ class CalendarNotificationListener : NotificationListenerService() {
+@@ -162,6 +199,15 @@ class CalendarNotificationListener : NotificationListenerService() {
              ?.filter { it.packageName in selectedPackages }
              ?.associate { it.key to latestMessageTimestamp(it.notification) } ?: emptyMap()
  
@@ -425,10 +426,10 @@ index 0000000..e55128b
 +}
 diff --git a/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt
 new file mode 100644
-index 0000000..e233708
+index 0000000..5f73394
 --- /dev/null
 +++ b/example/android/app/src/main/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlerts.kt
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,148 @@
 +package dev.airpulse.fitbit_air_example
 +
 +import android.app.Notification
@@ -448,6 +449,7 @@ index 0000000..e233708
 + *
 + * Calls keep their own upstream path (category "call" or a declared call
 + * type), and group summaries and this app's own notifications never count.
++ * The "upcoming alarm" heads-up (channel contains "upcoming") posted before an alarm never rings.
 + * A countdown timer has neither the alarm category nor a full-screen intent,
 + * so it stays quiet until it rings.
 + */
@@ -462,8 +464,11 @@ index 0000000..e233708
 +        fullScreen: Boolean,
 +        groupSummary: Boolean,
 +        callLike: Boolean,
++        channelId: String? = null,
 +    ): Kind = when {
 +        packageName == ownPackage || groupSummary || callLike -> Kind.NONE
++        // Samsung Clock posts "Désactiver l'alarme à venir ?" (category alarm) ~30 min before an alarm: not ringing.
++        channelId?.contains("upcoming", ignoreCase = true) == true -> Kind.NONE
 +        category == Notification.CATEGORY_CALL -> Kind.NONE
 +        category == Notification.CATEGORY_ALARM -> Kind.ALARM
 +        fullScreen -> Kind.ALARM
@@ -575,10 +580,10 @@ index 0000000..e233708
 +}
 diff --git a/example/android/app/src/test/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlertsTest.kt b/example/android/app/src/test/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlertsTest.kt
 new file mode 100644
-index 0000000..a51510f
+index 0000000..ca2204e
 --- /dev/null
 +++ b/example/android/app/src/test/kotlin/dev/airpulse/fitbit_air_example/SeloUrgentAlertsTest.kt
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,26 @@
 +package dev.airpulse.fitbit_air_example
 +
 +import org.junit.Assert.assertEquals
@@ -590,9 +595,11 @@ index 0000000..a51510f
 +    private val clock = "com.sec.android.app.clockpackage"
 +
 +    private fun kind(category: String?, fullScreen: Boolean = false, summary: Boolean = false,
-+                     callLike: Boolean = false, pkg: String = clock) =
-+        SeloUrgentAlerts.classify(pkg, own, category, fullScreen, summary, callLike)
++                     callLike: Boolean = false, pkg: String = clock, channel: String? = null) =
++        SeloUrgentAlerts.classify(pkg, own, category, fullScreen, summary, callLike, channel)
 +
++    @Test fun upcomingAlarmHeadsUpStaysQuiet() = assertEquals(Kind.NONE, kind("alarm", channel = "notification_channel_upcoming_alarm"))
++    @Test fun firingAlarmChannelRings() = assertEquals(Kind.ALARM, kind("alarm", channel = "notification_channel_firing_alarm_and_timer_in_dex"))
 +    @Test fun ringingAlarmRings() = assertEquals(Kind.ALARM, kind("alarm"))
 +    @Test fun fullScreenAlertRingsFromAnyApp() = assertEquals(Kind.ALARM, kind(null, fullScreen = true, pkg = "com.alarmy"))
 +    @Test fun countdownTimerStaysQuiet() = assertEquals(Kind.NONE, kind("progress"))
