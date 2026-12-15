@@ -1,8 +1,8 @@
 diff --git a/example/android/app/build.gradle.kts b/example/android/app/build.gradle.kts
-index 057a812..5e7ab79 100644
+index d3cf7bf..70e37b6 100644
 --- a/example/android/app/build.gradle.kts
 +++ b/example/android/app/build.gradle.kts
-@@ -29,7 +29,7 @@ android {
+@@ -32,7 +32,7 @@ android {
  
      defaultConfig {
          // Final: Play and GitHub releases share this ID; it can never change.
